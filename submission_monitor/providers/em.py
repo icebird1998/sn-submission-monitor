@@ -188,8 +188,45 @@ def _login(page, app, base, location, timeout_ms):
                    + "&redirectUrl=" + quote(base + "/AuthorMainMenu.aspx", safe="")
                    + "&embedded=true&provider=ELSEVIER")
         browser_goto(page, sso_url, app, "EM")
+
+        # A still-valid Elsevier session skips the login form and redirects
+        # straight back to EM; only wait for credentials when a form appears.
+        def sso_landing():
+            menu = find_frame(page, host, menu_path)
+            if menu is not None:
+                return ("menu", menu)
+            try:
+                require_origin(page.url, {host}, "EM")
+            except RuntimeError:
+                return None
+            try:
+                if "Logout" in page.locator("body").inner_text():
+                    return ("em-session", None)
+            except Exception as exc:
+                if not frame_race(exc):
+                    raise
+                return None
+            try:
+                require_origin(page.url, ELSEVIER_HOSTS, "Elsevier SSO")
+            except RuntimeError:
+                return None
+            if page.locator('input[name="pf.username"]').first.is_visible():
+                return ("login", None)
+            return None
+        outcome = poll(page, sso_landing, timeout_ms,
+                       "Elsevier SSO did not show a login form or return to EM")
+        if outcome[0] == "menu":
+            dismiss_cookies(outcome[1])
+            return outcome[1]
+        if outcome[0] == "em-session":
+            # Refresh the author menu explicitly; the landing frame may be Default.aspx.
+            browser_goto(page, base + "/AuthorMainMenu.aspx", app, "EM")
+            menu = poll(page, lambda: find_frame(page, host, menu_path), timeout_ms,
+                        "EM returned an authenticated session without the author menu")
+            dismiss_cookies(menu)
+            return menu
         selector = 'input[name="pf.username"]'
-        target = credential_target(page, selector, ELSEVIER_HOSTS, timeout_ms, "Elsevier SSO")
+        target = outcome[1]
         dismiss_cookies(target)
         fill_verified(target, selector, cfg["email"], ELSEVIER_HOSTS, "Elsevier SSO")
         dismiss_cookies(target)
